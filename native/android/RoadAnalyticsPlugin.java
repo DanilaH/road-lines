@@ -23,22 +23,72 @@ public class RoadAnalyticsPlugin extends Plugin {
         "attempt", "resumed", "replay", "active_ms", "first_clear", "reward", "resets", "undo_cells", "filled", "outcome",
         "remaining", "theme", "price", "sector", "amount", "recovered", "operation", "saved",
         "placement", "format", "phase", "count"));
+    // Process-local totals only. The monitor is never held during an SDK/bridge call.
+    // Cap individual counters to avoid overflow; no payload or arbitrary string is retained.
+    private static final int COUNTER_LIMIT = 1_000_000_000;
+    private enum Outcome { REJECTED, DISABLED, SDK_CALL_RETURNED, SDK_ERROR }
+    private final Object diagnosticsLock = new Object();
+    private int rejected, disabled, sdkCallReturned, sdkErrors;
+    private static int increment(int n) { return n < COUNTER_LIMIT ? n + 1 : COUNTER_LIMIT; }
+    private void record(Outcome outcome) {
+        synchronized (diagnosticsLock) {
+            switch (outcome) {
+                case REJECTED: rejected = increment(rejected); break;
+                case DISABLED: disabled = increment(disabled); break;
+                case SDK_CALL_RETURNED: sdkCallReturned = increment(sdkCallReturned); break;
+                case SDK_ERROR: sdkErrors = increment(sdkErrors); break;
+            }
+        }
+    }
     @PluginMethod public void status(PluginCall call) {
-        JSObject result = new JSObject(); result.put("enabled", RoadApplication.analyticsEnabled()); call.resolve(result);
+        String state = RoadApplication.analyticsState();
+        JSObject result = new JSObject();
+        result.put("enabled", "enabled".equals(state));
+        result.put("state", state);
+        synchronized (diagnosticsLock) {
+            long accepted = (long) disabled + sdkCallReturned + sdkErrors;
+            result.put("completed", accepted + rejected);
+            result.put("accepted", accepted);
+            result.put("rejected", rejected);
+            result.put("disabled", disabled);
+            result.put("sdkCallReturned", sdkCallReturned);
+            result.put("sdkErrors", sdkErrors);
+        }
+        call.resolve(result);
+    }
+    private void reject(PluginCall call, String reason) {
+        record(Outcome.REJECTED);
+        call.reject(reason);
+    }
+    private void resolveOutcome(PluginCall call, Outcome outcome) {
+        record(outcome);
+        JSObject result = new JSObject();
+        // "sdk_call_returned" is ONLY local invocation success, never server delivery.
+        result.put("outcome", outcome == Outcome.DISABLED ? "disabled"
+            : outcome == Outcome.SDK_CALL_RETURNED ? "sdk_call_returned" : "sdk_error");
+        call.resolve(result);
     }
     @PluginMethod public void report(PluginCall call) {
         String event = call.getString("event", ""); JSObject params = call.getObject("params", new JSObject());
-        if (!EVENTS.contains(event) || params.length() > 24) { call.reject("Invalid analytics event"); return; }
+        if (!EVENTS.contains(event) || params.length() > 24) { reject(call, "Invalid analytics event"); return; }
         java.util.Iterator<String> keys = params.keys();
         while (keys.hasNext()) {
             String key = keys.next(); Object value = params.opt(key);
             if (!KEYS.contains(key) || !(value instanceof String || value instanceof Number || value instanceof Boolean)
-                || (value instanceof String && ((String) value).length() > 80)) { call.reject("Invalid analytics parameters"); return; }
+                || (value instanceof String && ((String) value).length() > 80)) { reject(call, "Invalid analytics parameters"); return; }
         }
-        if (RoadApplication.analyticsEnabled()) {
-            try { AppMetrica.reportEvent(event, params.toString()); }
-            catch (RuntimeException ignored) { /* Telemetry is never a transaction dependency. */ }
+        if (!RoadApplication.analyticsEnabled()) {
+            resolveOutcome(call, Outcome.DISABLED);
+            return;
         }
-        call.resolve();
+        Outcome outcome;
+        try {
+            AppMetrica.reportEvent(event, params.toString());
+            outcome = Outcome.SDK_CALL_RETURNED;
+        } catch (RuntimeException ignored) {
+            outcome = Outcome.SDK_ERROR;
+        }
+        // Analytics remains best-effort and cannot veto save, reward, navigation or gameplay.
+        resolveOutcome(call, outcome);
     }
 }

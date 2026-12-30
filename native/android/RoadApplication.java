@@ -9,22 +9,41 @@ import org.json.JSONObject;
 
 /** One initialization per process, before the Capacitor bridge can send events. */
 public class RoadApplication extends Application {
-    private static boolean analyticsEnabled = false;
-    public static boolean analyticsEnabled() { return analyticsEnabled; }
+    // A local, categorical diagnostic only: never include key, payload, or exception text.
+    private static volatile String analyticsState = "not_initialized";
+    public static String analyticsState() { return analyticsState; }
+    public static boolean analyticsEnabled() { return "enabled".equals(analyticsState); }
+
     @Override public void onCreate() {
         super.onCreate();
+        final String key;
         try (InputStream in = getAssets().open("road-analytics.json")) {
             java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
             byte[] buffer = new byte[1024]; int count;
             while ((count = in.read(buffer)) != -1) bytes.write(buffer, 0, count);
-            String key = new JSONObject(new String(bytes.toByteArray(), StandardCharsets.UTF_8)).optString("apiKey", "");
-            if (key.isEmpty()) return;
+            key = new JSONObject(new String(bytes.toByteArray(), StandardCharsets.UTF_8)).optString("apiKey", "");
+        } catch (Exception ignored) {
+            analyticsState = "configuration_error";
+            return;
+        }
+        if (key.isEmpty()) {
+            analyticsState = "no_config";
+            return;
+        }
+        try {
             AppMetricaConfig config = AppMetricaConfig.newConfigBuilder(key)
                 .withLocationTracking(false).withAdvIdentifiersTracking(false)
                 .withCrashReporting(false).withNativeCrashReporting(false).build();
             AppMetrica.activate(this, config);
+        } catch (RuntimeException ignored) {
+            analyticsState = "activation_error";
+            return;
+        }
+        try {
             AppMetrica.enableActivityAutoTracking(this);
-            analyticsEnabled = true;
-        } catch (Exception ignored) { /* Disabled analytics cannot prevent boot/save/gameplay. */ }
+            analyticsState = "enabled";
+        } catch (RuntimeException ignored) {
+            analyticsState = "activity_tracking_error";
+        }
     }
 }

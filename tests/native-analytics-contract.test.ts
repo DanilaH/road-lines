@@ -43,3 +43,30 @@ describe('actual TypeScript/native analytics contract', () => {
     }
   });
 });
+
+describe('native analytics diagnostic contract (source-level; actual device separately)', () => {
+  const application = readFileSync('native/android/RoadApplication.java', 'utf8');
+  const adapter = readFileSync('src/platform/analytics.ts', 'utf8');
+  it('distinguishes no config, config/activation/tracking errors, and actual local activation', () => {
+    for (const state of ['no_config', 'configuration_error', 'activation_error', 'activity_tracking_error', 'enabled']) {
+      expect(application).toContain('analyticsState = "' + state + '"');
+    }
+    expect(application.indexOf('AppMetrica.activate(this, config)')).toBeLessThan(application.indexOf('AppMetrica.enableActivityAutoTracking(this)'));
+  });
+  it('does not call the SDK while disabled and never calls returned delivery a server acknowledgement', () => {
+    expect(native).toContain('resolveOutcome(call, Outcome.DISABLED);');
+    expect(native.indexOf('resolveOutcome(call, Outcome.DISABLED);')).toBeLessThan(native.indexOf('AppMetrica.reportEvent(event, params.toString())'));
+    expect(native).toContain('outcome = Outcome.SDK_CALL_RETURNED;');
+    expect(native).toContain('outcome = Outcome.SDK_ERROR;');
+    expect(native).toContain('result.put("outcome",');
+    expect(native).toContain('COUNTER_LIMIT = 1_000_000_000');
+    expect(native).toContain('result.put("completed", accepted + rejected)');
+  });
+  it('preserves the nonblocking client and omits keys, payloads, and raw exception logging', () => {
+    expect(adapter).toContain('if (pending >= 32) return;');
+    expect(adapter).toContain('.catch(() => {}).finally(() => { pending--; })');
+    expect(application).not.toMatch(/Log\.[a-z]+\(/);
+    expect(native).not.toMatch(/Log\.[a-z]+\(/);
+    expect(native).not.toMatch(/result.put\("(?:apiKey|event|params|exception|errorText)"/);
+  });
+});
