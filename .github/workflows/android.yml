@@ -1,19 +1,30 @@
-name: Android debug build
+name: Road Lines actual-key analytics-only one-shot QA
 on:
   push:
-  pull_request:
-  workflow_dispatch:
+    branches: ['qa/road-lines-actual-key-analytics-20261230']
 permissions:
   contents: read
+concurrency:
+  group: road-lines-actual-key-20261230
+  cancel-in-progress: false
 jobs:
-  android:
+  analytics-control:
+    if: github.event.created == true && github.event.deleted == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Exact immutable parent and one-shot guard
+        run: |
+          test "$GITHUB_REF" = 'refs/heads/qa/road-lines-actual-key-analytics-20261230'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 'ed6d4ddc7afed8e6bdba605f13a0b097e76915f4'
+          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/android.yml .github/workflows/ci.yml tools/qa-actual-key-overlay.json tools/qa-actual-key-overlay.mjs tools/qa-actual-key-runner.mjs | sort)"
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: npm
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -23,79 +34,51 @@ jobs:
           packages: platform-tools
       - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
       - run: npm ci
-      - run: npm run check
-      - uses: actions/cache@v4
-        with:
-          path: .test-output/android-signing/debug.keystore
-          key: road-lines-playtest-debug-keystore-v2
-      - run: npm run android:build
-        env:
-          APPMETRICA_API_KEY: ${{ github.ref_name != 'qa/road-lines-native-analytics-20261230' && github.head_ref != 'qa/road-lines-native-analytics-20261230' && secrets.APPMETRICA_DEBUG_API_KEY || '' }}
-          ROAD_LINES_PLAYTEST: 'true'
-          ROAD_LINES_AD_MODE: 'demo'
-          YANDEX_BANNER_AD_UNIT_ID: ${{ github.ref_name != 'qa/road-lines-native-analytics-20261230' && github.head_ref != 'qa/road-lines-native-analytics-20261230' && secrets.YANDEX_BANNER_AD_UNIT_ID || '' }}
-          YANDEX_INTERSTITIAL_AD_UNIT_ID: ${{ github.ref_name != 'qa/road-lines-native-analytics-20261230' && github.head_ref != 'qa/road-lines-native-analytics-20261230' && secrets.YANDEX_INTERSTITIAL_AD_UNIT_ID || '' }}
-          YANDEX_REWARDED_AD_UNIT_ID: ${{ github.ref_name != 'qa/road-lines-native-analytics-20261230' && github.head_ref != 'qa/road-lines-native-analytics-20261230' && secrets.YANDEX_REWARDED_AD_UNIT_ID || '' }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: road-lines-playtest-debug
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-
-  native-analytics-offline:
-    # This extra device check is intentionally confined to the private QA branch.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/qa/road-lines-native-analytics-20261230'
-    needs: android
-    runs-on: ubuntu-24.04
-    timeout-minutes: 22
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
-      - run: sdkmanager 'build-tools;36.0.0'
-      - uses: actions/download-artifact@v4
-        with:
-          name: road-lines-playtest-debug
-          path: qa-apk/candidate
-      - uses: actions/download-artifact@v4
-        with:
-          name: road-lines-playtest-debug
-          run-id: 43216793110
-          github-token: ${{ github.token }}
-          repository: DanilaH/road-lines
-          path: qa-apk/baseline
-      - name: Verify both APKs are keyless demo debug, before any install
+      - name: Check untouched product before overlay
         run: |
+          npm run check
+          node --check tools/qa-actual-key-overlay.mjs
+          node --check tools/qa-actual-key-runner.mjs
+          node tools/qa-actual-key-overlay.mjs
+          npm run typecheck
+      - name: Build and verify ephemeral debug APK with analytics key only
+        env:
+          APPMETRICA_API_KEY: ${{ secrets.APPMETRICA_API_KEY }}
+          ROAD_LINES_AD_MODE: qa_off
+          ROAD_LINES_PLAYTEST: 'true'
+        run: |
+          set +x
+          ulimit -c 0
+          export ROAD_LINES_QA_MARKER=road-$GITHUB_RUN_ID
+          npm run android:build
           python3 - <<'PY'
-          import json, pathlib, subprocess, os, zipfile, hashlib
-          for name in ('baseline','candidate'):
-              p=pathlib.Path('qa-apk') / name / 'app-debug.apk'
-              assert p.is_file(), 'Pinned debug APK missing'
-              with zipfile.ZipFile(p) as z:
-                  assert z.testzip() is None, 'APK CRC failed'
-                  assert json.loads(z.read('assets/road-analytics.json')).get('apiKey') == '', 'Refuse APK with configured analytics'
-                  ads=json.loads(z.read('assets/road-ads.json'))
-                  assert ads.get('mode') == 'demo', 'Refuse non-demo ads'
-                  assert all(ads.get(k) == 'demo-' + k + '-yandex' for k in ('banner','interstitial','rewarded')), 'Refuse non-demo ad identifier'
-              aapt=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools'/'36.0.0'/'aapt'
-              m=subprocess.check_output([str(aapt),'dump','badging',str(p)],text=True)
-              assert "package: name='com.danilah.roadlines.playtest'" in m, 'Wrong package'
-              assert 'application-debuggable' in m, 'Refuse release APK'
-              print(name, hashlib.sha256(p.read_bytes()).hexdigest(), 'keyless official demo debug verified')
+          import os,re,json,pathlib,subprocess,zipfile
+          p=pathlib.Path('android/app/build/outputs/apk/debug/app-debug.apk')
+          assert p.is_file()
+          key=os.environ.get('APPMETRICA_API_KEY','').strip()
+          assert re.fullmatch(r'[0-9a-fA-F-]{36}',key) and key!='00000000-0000-4000-8000-000000000104'
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              config=json.loads(z.read('assets/road-analytics.json'))
+              assert config.get('apiKey')==key and config.get('qaMarker')==os.environ['ROAD_LINES_QA_MARKER']
+              assert json.loads(z.read('assets/road-ads.json'))=={'mode':'disabled','banner':'','interstitial':'','rewarded':''}
+              for n in z.namelist():
+                  if re.fullmatch(r'classes\d*\.dex',n):
+                      d=z.read(n)
+                      assert all(x not in d for x in (b'Lcom/yandex/mobile/ads/',b'RoadAdsPlugin',b'Lcom/android/billingclient/',b'Lcom/google/android/gms/ads/'))
+          aapt=pathlib.Path(os.environ['ANDROID_HOME'])/'build-tools'/'36.0.0'/'aapt'
+          m=subprocess.check_output([str(aapt),'dump','badging',str(p)],text=True)
+          assert "package: name='com.danilah.roadlines.playtest'" in m and 'application-debuggable' in m
+          manifest=subprocess.check_output([str(aapt),'dump','xmltree',str(p),'AndroidManifest.xml'],text=True)
+          assert all(x not in manifest for x in ('com.yandex.mobile.ads','com.android.billingclient','com.google.android.gms.ads','com.android.vending.BILLING'))
+          print('Actual-key equality verified without disclosure; playtest debug; no mobile ads dex or manifest; no APK export')
           PY
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Actual native analytics without network or key
+      - name: One actual game entry with analytics only
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -103,15 +86,13 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -no-audio -no-snapshot -gpu swiftshader_indirect
-          script: |
-            adb shell cmd connectivity airplane-mode enable
-            adb shell svc wifi disable
-            adb shell svc data disable
-            test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
-            node tools/qa-native-analytics.mjs qa-apk/baseline/app-debug.apk qa-apk/candidate/app-debug.apk
+          script: node tools/qa-actual-key-runner.mjs android/app/build/outputs/apk/debug/app-debug.apk
+      - name: Remove ephemeral key-bearing APK and source asset
+        if: always()
+        run: rm -rf android dist .test-output/android-signing
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: road-lines-native-analytics-offline
-          path: .test-output/native-analytics/result.json
+          name: road-lines-actual-key-control-aggregate-only
+          path: .test-output/actual-key/result.json
           if-no-files-found: warn

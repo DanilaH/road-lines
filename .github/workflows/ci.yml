@@ -1,6 +1,7 @@
 name: App and kit checks
 on:
   push:
+    branches-ignore: ['qa/road-lines-actual-key-analytics-20261230']
   pull_request:
 permissions:
   contents: read
