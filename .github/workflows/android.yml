@@ -1,7 +1,7 @@
-name: Road Lines OFFLINE SDK QA ONLY
+name: Road Lines OFFLINE SDK STAGE QA ONLY
 on:
   push:
-    branches: ['qa/road-lines-sdk-offline-20261230']
+    branches: ['qa/road-lines-sdk-offline-stage-20261230']
 permissions:
   contents: read
 jobs:
@@ -10,9 +10,9 @@ jobs:
     timeout-minutes: 24
     steps:
       - uses: actions/checkout@v4
-      - name: Guard exact QA ref
+      - name: Guard exact SHA and unique stage-recovery QA ref
         run: |
-          test "$GITHUB_REF" = 'refs/heads/qa/road-lines-sdk-offline-20261230'
+          test "$GITHUB_REF" = 'refs/heads/qa/road-lines-sdk-offline-stage-20261230'
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: actions/setup-node@v4
         with:
@@ -78,10 +78,11 @@ jobs:
             adb shell svc wifi disable
             adb shell svc data disable
             test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+            test "$(adb shell settings get global wifi_on | tr -d '\r')" = 0
             node tools/qa-offline-sdk-activation.mjs android/app/build/outputs/apk/debug/app-debug.apk
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: road-lines-OFFLINE-SDK-QA-NOT-RELEASE
+          name: road-lines-OFFLINE-SDK-STAGE-QA-NOT-RELEASE
           path: .test-output/offline-sdk/result.json
           if-no-files-found: warn

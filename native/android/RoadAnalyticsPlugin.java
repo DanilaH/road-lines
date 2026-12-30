@@ -1,5 +1,6 @@
 package com.danilah.roadlines;
 
+import android.util.Log;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
@@ -41,6 +42,7 @@ public class RoadAnalyticsPlugin extends Plugin {
         }
     }
     @PluginMethod public void status(PluginCall call) {
+        Log.i("RoadQaInit", "native_status_begin");
         String state = RoadApplication.analyticsState();
         JSObject result = new JSObject();
         result.put("enabled", "enabled".equals(state));
@@ -55,6 +57,7 @@ public class RoadAnalyticsPlugin extends Plugin {
             result.put("sdkErrors", sdkErrors);
         }
         call.resolve(result);
+        Log.i("RoadQaInit", "native_status_resolved");
     }
     private void reject(PluginCall call, String reason) {
         record(Outcome.REJECTED);
@@ -83,10 +86,13 @@ public class RoadAnalyticsPlugin extends Plugin {
         }
         Outcome outcome;
         try {
+            Log.i("RoadQaInit", "sdk_report_begin");
             AppMetrica.reportEvent(event, params.toString());
             outcome = Outcome.SDK_CALL_RETURNED;
+            Log.i("RoadQaInit", "sdk_report_returned");
         } catch (RuntimeException ignored) {
             outcome = Outcome.SDK_ERROR;
+            Log.i("RoadQaInit", "sdk_report_error");
         }
         // Analytics remains best-effort and cannot veto save, reward, navigation or gameplay.
         resolveOutcome(call, outcome);
