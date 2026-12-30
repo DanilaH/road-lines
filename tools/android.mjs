@@ -8,6 +8,10 @@ import { releaseOptions, releaseGradle } from './android-release.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const build = process.argv.includes('--build');
 const release = process.argv.includes('--release');
+// Isolated QA fixture, not mergeable product source.
+if (release) throw Error('Offline SDK experiment is never a release');
+if (process.env.ROAD_LINES_PLAYTEST !== 'true' || process.env.ROAD_LINES_AD_MODE !== 'demo' ||
+    process.env.APPMETRICA_API_KEY !== '00000000-0000-4000-8000-000000000104') throw Error('Offline SDK experiment requires only its synthetic demo configuration');
 const releaseIdentity = JSON.parse(readFileSync(resolve(root,'native/android/release-identity.json'),'utf8'));
 const releaseConfig = release ? releaseOptions(process.env, releaseIdentity) : null;
 if (releaseConfig) for (const [name,value] of Object.entries(releaseConfig.values)) process.env[name] = value;

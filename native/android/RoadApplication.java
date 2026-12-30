@@ -33,7 +33,10 @@ public class RoadApplication extends Application {
         try {
             AppMetricaConfig config = AppMetricaConfig.newConfigBuilder(key)
                 .withLocationTracking(false).withAdvIdentifiersTracking(false)
-                .withCrashReporting(false).withNativeCrashReporting(false).build();
+                .withCrashReporting(false).withNativeCrashReporting(false)
+                // QA ONLY: synthetic SDK configuration with the sending path disabled at activation.
+                // This branch must never be used for release or online provider testing.
+                .withDataSendingEnabled(false).build();
             AppMetrica.activate(this, config);
         } catch (RuntimeException ignored) {
             analyticsState = "activation_error";

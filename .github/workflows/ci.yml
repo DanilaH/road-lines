@@ -1,6 +1,8 @@
 name: App and kit checks
 on:
   push:
+    # Experimental offline SDK fixture has its own exact focused workflow. Production refs unchanged.
+    branches-ignore: ['qa/road-lines-sdk-offline-20261230']
   pull_request:
 permissions:
   contents: read
